@@ -809,6 +809,7 @@ function renderMonths(){
         <div class="name">${m}</div>
         <div class="row" style="gap:6px;">
           ${m!=="종합" && m!=="선택월" ? `<input type="checkbox" ${checked} onclick="event.stopPropagation();toggleSelectMonth('${m}', this.checked)" style="width:16px;height:16px;">` : ""}
+          ${m!=="종합" && m!=="선택월" ? `<button class="editOnly" onclick="event.stopPropagation();deleteMonth('${m}')" style="font-size:11px;padding:2px 6px;">삭제</button>` : ""}
         </div>
       </div>
       <div class="cnt">${Number(d.count||0).toLocaleString()}건</div>
@@ -2122,7 +2123,7 @@ function savedClosingLinkGroups(){
     }))
     .filter(group=>group.year==="2025" || group.year==="2026");
 }
-async function importClosingLinkGroup(group){
+async function importClosingLinkGroup(group,seenMonthsByYear){
   const entries=(group.entries&&group.entries.length)?group.entries:[{sourceUrl:group.sourceUrl,label:group.label||""}];
   const seenUrls=new Set();
   const uniqueEntries=entries.filter(entry=>{
@@ -2143,7 +2144,12 @@ async function importClosingLinkGroup(group){
       const {wb,title}=await fetchWorkbookFromUrl(url);
       const year=detectYearFromText(`${title} ${wb.Props&&wb.Props.Title?wb.Props.Title:""} ${group.groupTitle||""} ${group.label||""} ${url}`)||group.year;
       const monthlySheets=findMonthlySheets(wb);
+      // 이 해(year)의 fetch가 실제로 성공한 경우에만 "원본에 지금 존재하는 월"
+      // 집합을 만든다 - 이게 있어야 동기화 끝나고 나서 "원본에 없는 월"을
+      // 안전하게 지울 수 있다(fetch 자체가 실패한 경우는 세트를 안 만들어서
+      // 그 해는 정리 대상에서 제외됨 - 네트워크 오류로 몽땅 지워지는 걸 방지).
       let savedHere=0;
+      const seenSet=seenMonthsByYear?(seenMonthsByYear.get(year)||(seenMonthsByYear.set(year,new Set()),seenMonthsByYear.get(year))):null;
       if(monthlySheets.length){
         monthlySheets.forEach(sheetName=>{
           const month=parseMonthFromText(sheetName);
@@ -2153,6 +2159,7 @@ async function importClosingLinkGroup(group){
           const seedExcluded=seedExcludedByMonth.has(month)?seedExcludedByMonth.get(month):0;
           const excludePenaltyCount=storedExclusion(year,month,prevExcluded||seedExcluded,rows.length);
           dashboard.years[year][month]={rows,count:rows.length,excludePenaltyCount,amount:calcAmount(rows,excludePenaltyCount)};
+          if(seenSet)seenSet.add(month);
           savedHere++;
         });
       }else{
@@ -2162,6 +2169,7 @@ async function importClosingLinkGroup(group){
         const rows=rowsFromSheet(wb.Sheets[sheetName]);
         const excludePenaltyCount=Math.min(Math.max(0,Number(entry.excluded||0)),rows.length);
         dashboard.years[year][month]={rows,count:rows.length,excludePenaltyCount,amount:calcAmount(rows,excludePenaltyCount)};
+        if(seenSet)seenSet.add(month);
         savedHere++;
       }
       return savedHere;
@@ -2175,9 +2183,10 @@ async function importClosingLinkGroup(group){
 async function syncClosingLinksFromMainDashboard(){
   const groups=savedClosingLinkGroups();
   if(!groups.length)return 0;
+  const seenMonthsByYear=new Map();
   const groupResults=await Promise.all(groups.map(async(group)=>{
     try{
-      return await importClosingLinkGroup(group);
+      return await importClosingLinkGroup(group,seenMonthsByYear);
     }catch(err){
       console.warn("마감자료 링크 자동 반영 실패", group.groupTitle||group.label||group.sourceUrl, err);
       return 0;
@@ -2185,12 +2194,22 @@ async function syncClosingLinksFromMainDashboard(){
   }));
   const saved=groupResults.reduce((sum,n)=>sum+n,0);
   if(saved){
+    // 원본(웹앱) 쪽에서 삭제되어 이번 동기화 때 아예 안 보인 월은, 여기서
+    // 같이 지워야 "원본 수정 -> 새로고침"만으로 대시보드도 그대로 따라간다
+    // (예전엔 새로 받은 월을 추가/갱신만 하고 없어진 월은 그대로 남아있었음).
+    seenMonthsByYear.forEach((seenMonths,year)=>{
+      if(!dashboard.years[year])return;
+      Object.keys(dashboard.years[year]).forEach(month=>{
+        if(month==="종합"||month==="선택월")return;
+        if(!seenMonths.has(month)) delete dashboard.years[year][month];
+      });
+    });
     active=dashboard.years["2026"]["종합"]?"종합":(Object.keys(dashboard.years["2026"]).sort((a,b)=>monthNumber(a)-monthNumber(b))[0]||"종합");
     await saveData();
   }
   return saved;
 }
-function deleteMonth(month){if(!confirm(month+" 자료를 삭제할까요?"))return;delete dashboard.years[currentAccumYear()][month];selectedMonths=selectedMonths.filter(m=>m!==month);active="종합";render()}
+function deleteMonth(month){if(!confirm(month+" 자료를 삭제할까요?"))return;delete dashboard.years[currentAccumYear()][month];selectedMonths=selectedMonths.filter(m=>m!==month);active="종합";render();saveData()}
 function clearAllData(){if(!confirm("전체 데이터를 초기화할까요?"))return;normalizeDashboard(defaultDashboard());selectedMonths=[];active="종합";render();saveData()}
 function cleanDashboardRow(year,month,r){const obj={"연도":year,"월":month};["유형","세부유형","포장","브랜드","제품코드","색상","수량","금액","하자상세"].forEach(k=>obj[k]=r[k]??"");return obj}
 function downloadLocalDB(){let all=[];["2025","2026"].forEach(y=>Object.keys(dashboard.years[y]||{}).forEach(m=>{if(m!=="종합")all=all.concat((dashboard.years[y][m].rows||[]).map(r=>cleanDashboardRow(y,m,r)))}));if(!all.length){alert("다운로드할 DB 데이터가 없습니다.");return}const ws=XLSX.utils.json_to_sheet(all,{header:["연도","월","유형","세부유형","포장","브랜드","제품코드","색상","수량","금액","하자상세"]});const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"DATA");XLSX.writeFile(wb,"dashboard_마감DB_25_26.xlsx")}
