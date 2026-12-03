@@ -1874,8 +1874,8 @@
       '<div class="modal-dialog" style="width:min(420px,92vw)">' +
         '<div class="modal-head"><h2 style="font-size:16px">이미지/영상 링크 추가</h2><button type="button" class="link-attach-close">닫기</button></div>' +
         '<label style="display:grid;gap:6px;margin-bottom:18px">' +
-          '<span>내 컴퓨터에서 파일 선택 (사진/동영상 — 구글 드라이브에 자동 업로드되어 다른 사람도 볼 수 있습니다)</span>' +
-          '<input type="file" class="link-attach-file" accept="image/*,video/*">' +
+          '<span>내 컴퓨터에서 파일 선택 (사진/동영상 여러 개 동시 선택 가능 — 구글 드라이브에 자동 업로드되어 다른 사람도 볼 수 있습니다)</span>' +
+          '<input type="file" class="link-attach-file" accept="image/*,video/*" multiple>' +
         '</label>' +
         '<div style="display:flex;align-items:center;gap:10px;margin:0 0 18px;color:#9aa3b2;font-size:12px">' +
           '<div style="flex:1;height:1px;background:#e5e7eb"></div>또는<div style="flex:1;height:1px;background:#e5e7eb"></div>' +
@@ -1917,24 +1917,44 @@
       if (event.key === "Enter") confirm();
     });
     el.querySelector(".link-attach-file").addEventListener("change", function (event) {
-      var file = event.target.files && event.target.files[0];
+      var files = Array.prototype.slice.call(event.target.files || []);
       var zone = linkAttachZone;
       event.target.value = "";
-      if (!file || !zone) return;
-      var isVideoFile = (file.type || "").indexOf("video/") === 0;
-      var meta = {
+      if (!files.length || !zone) return;
+      var attachKey = zone.getAttribute("data-attach-key");
+      var baseMeta = {
         receiptNo: zone.getAttribute("data-receipt-no") || "",
         seq: zone.getAttribute("data-seq") || "",
-        code: zone.getAttribute("data-code") || "",
-        kind: isVideoFile ? "영상" : "사진"
+        code: zone.getAttribute("data-code") || ""
       };
-      var attachKey = zone.getAttribute("data-attach-key");
       close();
-      uploadFileToSharedLink(file, meta).then(function (url) {
-        attachLinkToKey(url, attachKey, meta, true);
-      }).catch(function (err) {
-        window.alert("파일을 업로드하지 못했습니다: " + (err && err.message ? err.message : err));
-      });
+      // 여러 장을 한꺼번에 선택했을 때, 업로드 진행 표시(updateMediaProgress)가
+      // 파일 하나 기준으로 돼 있어서 동시에 여러 개를 올리면 서로 겹쳐 보인다.
+      // 그래서 한 장씩 순서대로 올리되, 하나가 실패해도 나머지는 계속 진행하고
+      // 끝나고 나서 실패한 것만 모아서 한 번에 알려준다.
+      var failures = [];
+      function uploadNext(index) {
+        if (index >= files.length) {
+          if (failures.length) window.alert(failures.length + "개 파일을 업로드하지 못했습니다:\n" + failures.join("\n"));
+          return;
+        }
+        var file = files[index];
+        var isVideoFile = (file.type || "").indexOf("video/") === 0;
+        var meta = {
+          receiptNo: baseMeta.receiptNo,
+          seq: baseMeta.seq,
+          code: baseMeta.code,
+          kind: isVideoFile ? "영상" : "사진"
+        };
+        uploadFileToSharedLink(file, meta).then(function (url) {
+          attachLinkToKey(url, attachKey, meta, true);
+        }).catch(function (err) {
+          failures.push(file.name + ": " + (err && err.message ? err.message : err));
+        }).then(function () {
+          uploadNext(index + 1);
+        });
+      }
+      uploadNext(0);
     });
     document.addEventListener("keydown", function (event) {
       if (el.classList.contains("open") && event.key === "Escape") close();
